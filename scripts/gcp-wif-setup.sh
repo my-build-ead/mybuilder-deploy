@@ -68,6 +68,7 @@ roles/cloudscheduler.admin                # header x-internal-secret nos Cloud S
 roles/firebasehosting.admin               # deploy dos fronts no Firebase Hosting
 roles/pubsub.viewer                       # conferir o tópico do worker de relatórios
 roles/serviceusage.serviceUsageConsumer   # usar as APIs do projeto (não habilita API)
+roles/storage.bucketViewer                # builds submit / run deploy --source conferem o bucket de build listando os buckets (só metadados, sem ler objetos)
 "
 
 # Papéis de projeto da SA de runtime (além do que ela já tem).
