@@ -302,7 +302,12 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --no-audit --no-fund
-          npm run build
+          # O build sobe dist/index.js para conferir as rotas (verify-bundle).
+          # A credencial do job é federada (external_account), que o
+          # firebase-admin não lê como arquivo — e o build não deve usar a
+          # credencial de deploy. Sem ela e com USE_ADC, o Firebase Admin
+          # inicia sem tocar a rede.
+          ( unset GOOGLE_APPLICATION_CREDENTIALS; USE_ADC=true npm run build )
           rm -rf .deploy
           mkdir .deploy
           cp -R dist .deploy/dist
