@@ -1,0 +1,48 @@
+name: GCP auth (Workload Identity)
+description: >
+  Autentica o job no projeto GCP do ambiente da branch (dev, qa, sandbox, main)
+  SEM chave de service account: troca o token OIDC do GitHub por credencial de
+  curta duração da SA github-deploy. Não usa nenhum secret do GitHub.
+
+# Requisitos do job chamador:
+#   permissions:
+#     contents: read
+#     id-token: write   # sem isso o GitHub não emite o token OIDC
+#
+# Do lado do GCP (scripts/gcp-wif-setup.sh) o provider só aceita token da org
+# my-build-ead, de repositório liberado e da branch do próprio ambiente — por
+# isso a branch escolhe o projeto aqui e não há como "apontar" dev para prod.
+
+outputs:
+  project_id:
+    description: ID do projeto GCP do ambiente
+    value: ${{ steps.env.outputs.project_id }}
+  project_number:
+    description: Número do projeto GCP do ambiente
+    value: ${{ steps.env.outputs.project_number }}
+
+runs:
+  using: composite
+  steps:
+    - name: Definir projeto GCP do ambiente
+      id: env
+      shell: bash
+      run: |
+        case "${GITHUB_REF_NAME}" in
+          main)    P=my-builder-ead;         N=947909190591 ;;
+          dev)     P=my-builder-ead-dev;     N=666677115596 ;;
+          qa)      P=my-builder-ead-qa;      N=83456972549 ;;
+          sandbox) P=my-builder-ead-sandbox; N=126996306336 ;;
+          *) echo "::error::A branch '${GITHUB_REF_NAME}' não tem ambiente GCP (use dev, qa, sandbox ou main)."; exit 1 ;;
+        esac
+        echo "project_id=$P" >> "$GITHUB_OUTPUT"
+        echo "project_number=$N" >> "$GITHUB_OUTPUT"
+        echo "provider=projects/$N/locations/global/workloadIdentityPools/github-actions/providers/my-build-ead" >> "$GITHUB_OUTPUT"
+        echo "service_account=github-deploy@$P.iam.gserviceaccount.com" >> "$GITHUB_OUTPUT"
+
+    - name: Autenticar no GCP (Workload Identity, sem chave)
+      uses: google-github-actions/auth@v2
+      with:
+        project_id: ${{ steps.env.outputs.project_id }}
+        workload_identity_provider: ${{ steps.env.outputs.provider }}
+        service_account: ${{ steps.env.outputs.service_account }}

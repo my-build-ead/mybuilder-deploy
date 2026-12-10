@@ -52,24 +52,15 @@ Requisitos:
 
 - secret `RUNNERS_READ_TOKEN` na org: PAT fine-grained com resource owner
   `my-build-ead` e permissão de organização **Self-hosted runners: Read-only**.
-  O caller repassa junto com os `FIREBASE_*`:
-
-  ```yaml
-      secrets:
-        FIREBASE_DEV: ${{ secrets.FIREBASE_DEV }}
-        FIREBASE_QA: ${{ secrets.FIREBASE_QA }}
-        FIREBASE_SANDBOX: ${{ secrets.FIREBASE_SANDBOX }}
-        FIREBASE: ${{ secrets.FIREBASE }}
-        RUNNERS_READ_TOKEN: ${{ secrets.RUNNERS_READ_TOKEN }}
-  ```
-
-  (com `secrets: inherit` vai automaticamente). Sem o secret tudo roda no
+  O caller repassa com `secrets: inherit` (é o único secret que os workflows
+  ainda usam — a autenticação no GCP não usa secret, ver abaixo).
+  Sem o secret tudo roda no
   GitHub, com warning na sonda — nunca quebra o deploy;
 - o Mac mini não precisa de gcloud instalado: o `setup-gcloud` baixa o SDK
   para o tool cache do runner (só o primeiro run paga o download);
 - os scripts em `scripts/` são bash 3.2/BSD-compatíveis (macOS); o `sed -i`
   nos workflows usa sufixo `.bak` pelo mesmo motivo;
-- `env.yaml` e `firebase.json` são apagados ao final no self-hosted, já que o
+- `env.yaml` e o pacote `.deploy` são apagados ao final no self-hosted, já que o
   workspace persiste entre runs;
 - o `_work/<repo>` do projeto (checkout, `node_modules`, `dist`,
   `.mybuilder-deploy`) é apagado ao final do job no mini — só a pasta do
@@ -84,3 +75,34 @@ Requisitos:
   da org; sem ela a API devolve 403, o step avisa e decide só pelos jobs da
   máquina (nunca quebra o deploy). Roda com `always()`, então run que falhou
   também libera o disco.
+
+## Autenticação no GCP (sem chave)
+
+Nenhum workflow usa chave de service account nem secret do GitHub para falar
+com o GCP. O passo é sempre a action deste repo:
+
+```yaml
+    permissions:
+      contents: read
+      id-token: write   # obrigatório: é o token OIDC que o GCP valida
+    steps:
+      - uses: actions/checkout@v4
+      - id: gcp
+        uses: my-build-ead/mybuilder-deploy/.github/actions/gcp-auth@main
+      # steps.gcp.outputs.project_id = projeto do ambiente
+```
+
+- O ambiente sai do nome da ref (`dev`, `qa`, `sandbox`, `main`) e o GCP só
+  aceita token da org `my-build-ead`, de repositório liberado e **da ref do
+  próprio ambiente** (Workload Identity Federation).
+- A identidade assumida é a SA `github-deploy@<projeto>`, só com os papéis que
+  os deploys usam. Ela não tem editor/owner, não cria chave, não altera IAM e
+  não habilita API.
+- As functions/jobs não recebem mais `./firebase.json`: sobem com
+  `USE_ADC=true` e o Firebase Admin usa a identidade da SA de runtime.
+- Tudo isso é criado/atualizado por `scripts/gcp-wif-setup.sh` (idempotente).
+  **Repositório novo** que precise fazer deploy: acrescentar o ID dele na lista
+  `REPOS` do script e rodar `scripts/gcp-wif-setup.sh all`.
+- A action grava `gha-creds-*.json` na raiz do workspace durante o job. Quem
+  publica a raiz do repositório (Hosting com `"public": "."`, `--source .`)
+  precisa ignorar esse arquivo (`firebase.json` → `ignore`, `.gcloudignore`).

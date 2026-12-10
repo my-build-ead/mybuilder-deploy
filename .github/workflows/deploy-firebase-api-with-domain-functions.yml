@@ -74,11 +74,10 @@ on:
         default: ""
       # Build no runner (opt-in). "true": o runner roda `npm ci` + `npm run build`
       # e sobe só o compilado (dist/, package.json e package-lock.json só com as
-      # dependências de produção, e firebase.json). O buildpack do Cloud Build passa a fazer apenas a
+      # dependências de produção). O buildpack do Cloud Build passa a fazer apenas a
       # instalação de produção — sem instalar devDependencies, sem `tsc` e sem
       # `npm prune` lá (eram ~140 s dos ~270 s do build). Requisitos da API:
-      # `main` apontando para dist/ e nada lido em runtime fora de dist/ além
-      # do firebase.json. "false" (padrão): o Cloud Build compila, como sempre.
+      # `main` apontando para dist/ e nada lido em runtime fora de dist/. "false" (padrão): o Cloud Build compila, como sempre.
       prebuild:
         required: false
         type: string
@@ -93,14 +92,6 @@ on:
         type: string
         default: "always"
     secrets:
-      FIREBASE_DEV:
-        required: false
-      FIREBASE_QA:
-        required: false
-      FIREBASE_SANDBOX:
-        required: false
-      FIREBASE:
-        required: false
       # Leitura dos runners da org para a sonda (opcional — sem ele, ubuntu-latest)
       RUNNERS_READ_TOKEN:
         required: false
@@ -117,7 +108,7 @@ jobs:
   #
   # Lê o secret RUNNERS_READ_TOKEN (PAT fine-grained, permissão de org
   # "Self-hosted runners: Read-only" em my-build-ead), repassado pelo caller
-  # junto com os FIREBASE_*. Sem o secret (ou vencido) a sonda não enxerga o
+  # pelo `secrets: inherit`. Sem o secret (ou vencido) a sonda não enxerga o
   # mini e TODO deploy vai pro GitHub por segurança. O GITHUB_TOKEN não lista
   # runners da org.
   probe:
@@ -202,33 +193,22 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: 'auth dev'
-        if: github.ref_name == 'dev'
-        uses: 'google-github-actions/auth@v2'
-        with:
-          credentials_json: '${{ secrets.FIREBASE_DEV }}'
-          export_default_credentials: true
+      # Autenticação sem chave: Workload Identity Federation. A branch escolhe
+      # o projeto e o GCP só aceita o token da branch do próprio ambiente (ver
+      # mybuilder-deploy/scripts/gcp-wif-setup.sh). Nenhum secret do GitHub.
+      - name: Autenticar no GCP (Workload Identity)
+        id: gcp
+        uses: my-build-ead/mybuilder-deploy/.github/actions/gcp-auth@main
 
-      - name: 'auth qa'
-        if: github.ref_name == 'qa'
-        uses: 'google-github-actions/auth@v2'
-        with:
-          credentials_json: '${{ secrets.FIREBASE_QA }}'
-          export_default_credentials: true
-
-      - name: 'auth sandbox'
-        if: github.ref_name == 'sandbox'
-        uses: 'google-github-actions/auth@v2'
-        with:
-          credentials_json: '${{ secrets.FIREBASE_SANDBOX }}'
-          export_default_credentials: true
-
-      - name: 'auth main'
-        if: github.ref_name == 'main'
-        uses: 'google-github-actions/auth@v2'
-        with:
-          credentials_json: '${{ secrets.FIREBASE }}'
-          export_default_credentials: true
+      # O deploy não leva mais ./firebase.json. Código que ainda faz import
+      # estático dele só quebraria em runtime (function cai no load) — melhor
+      # barrar aqui, antes de subir.
+      - name: Barrar import estático de firebase.json
+        run: |
+          if grep -rnE "^[[:space:]]*import .*firebase[._a-z]*\.json['\"]" src 2>/dev/null; then
+            echo "::error::O código ainda importa firebase.json. Troque por initFirebaseAdmin do @mybuildex/pkg (ADC) — ver README do mybuilder-deploy."
+            exit 1
+          fi
 
       - name: 'Set up Cloud SDK'
         uses: 'google-github-actions/setup-gcloud@v2'
@@ -249,7 +229,7 @@ jobs:
             echo "ENV=SANDBOX_" >> $GITHUB_ENV
             echo "ENV_DB=sandbox_" >> $GITHUB_ENV
           fi
-          echo "project_id=$(gcloud config get-value project)" >> $GITHUB_OUTPUT
+          echo "project_id=${{ steps.gcp.outputs.project_id }}" >> $GITHUB_OUTPUT
 
       - name: Acessar segredos do Secret Manager (paralelo)
         id: secret
@@ -322,6 +302,9 @@ jobs:
             APPID: "${{ steps.secret.outputs.APPID }}"
             MEASUREMENTID: "${{ steps.secret.outputs.MEASUREMENTID }}"
             HTTP: https
+            # Firebase Admin via ADC: a function usa a identidade da própria SA de
+            # runtime (metadata server). Não existe mais ./firebase.json no deploy.
+            USE_ADC: "true"
             # Functions Framework: anexa o executionId da requisição a cada linha de
             # log (inclusive console.*) — com concurrency > 1, separa no Cloud
             # Logging as linhas de requisições intercaladas na mesma instância.
@@ -370,42 +353,6 @@ jobs:
             fi
           done
 
-      - name: Write file firebase account DEV
-        if: github.ref_name == 'dev'
-        uses: 'DamianReeves/write-file-action@master'
-        with:
-          path: ./firebase.json
-          write-mode: overwrite
-          contents: |
-            ${{ secrets.FIREBASE_DEV }}
-
-      - name: Write file firebase account QA
-        if: github.ref_name == 'qa'
-        uses: 'DamianReeves/write-file-action@master'
-        with:
-          path: ./firebase.json
-          write-mode: overwrite
-          contents: |
-            ${{ secrets.FIREBASE_QA }}
-
-      - name: Write file firebase account SANDBOX
-        if: github.ref_name == 'sandbox'
-        uses: 'DamianReeves/write-file-action@master'
-        with:
-          path: ./firebase.json
-          write-mode: overwrite
-          contents: |
-            ${{ secrets.FIREBASE_SANDBOX }}
-
-      - name: Write file firebase account PROD
-        if: github.ref_name == 'main'
-        uses: 'DamianReeves/write-file-action@master'
-        with:
-          path: ./firebase.json
-          write-mode: overwrite
-          contents: |
-            ${{ secrets.FIREBASE }}
-
       - name: Replace placeholder no src/index.ts
         run: |
           # `-i.bak` funciona no GNU sed (ubuntu) e no BSD sed (macOS); o `-i`
@@ -431,7 +378,7 @@ jobs:
           rm -rf .deploy
           mkdir .deploy
           cp -R dist .deploy/dist
-          cp package-lock.json firebase.json .deploy/
+          cp package-lock.json .deploy/
           # package.json do pacote:
           # - sem scripts: sem `build`/`gcp-build` o buildpack faz só a instalação
           #   de produção, e sem `postinstall` ele não depende de ferramenta de
@@ -569,12 +516,12 @@ jobs:
         run: bash .mybuilder-deploy/scripts/cleanup-revisions.sh ${{ steps.env.outputs.project_id }} ${{ env.nomeDaFuncao }} us-central1 3
 
       # O workspace do self-hosted persiste entre runs — não deixar env.yaml
-      # (secrets do Secret Manager) nem firebase.json (service account) parados
+      # (secrets do Secret Manager) nem o pacote de deploy parados
       # em disco até o próximo checkout. (O gha-creds do google-github-actions/
       # auth o próprio action remove no post-step.)
       - name: Limpar arquivos sensíveis (self-hosted)
         if: always() && runner.os == 'macOS'
-        run: rm -rf ./env.yaml ./firebase.json ./.deploy
+        run: rm -rf ./env.yaml ./.deploy
 
       # O workspace deste projeto no Mac mini (_work/<repo>: checkout,
       # node_modules, dist, .mybuilder-deploy...) ficava em disco para sempre,
